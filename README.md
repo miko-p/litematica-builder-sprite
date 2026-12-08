@@ -45,3 +45,12 @@
 ```
 
 产物位于 `build/libs/litematica_builder_sprite-1.0.0.jar`。
+
+## 免责声明与致谢 / Disclaimer & Credits
+
+- 本模组为面向 **Litematica** 的第三方**非官方附属模组（Unofficial Add-on）**，与 Litematica / MaLiLib 原作者 `masa` 及社区维护者 `Sakura-Ryoko` 无任何官方从属、合作或背书关系。
+- 本项目在构建与发布产物中**不包含、不修改亦不重新分发**任何 Litematica 或 MaLiLib 的源码及资源文件，仅在玩家客户端已安装 Litematica 时通过其公开接口读取投影信息。
+- 感谢优秀的前置与生态项目：
+  - [Litematica (Modrinth)](https://modrinth.com/mod/litematica)
+  - [MaLiLib (Modrinth)](https://modrinth.com/mod/malilib)
+
