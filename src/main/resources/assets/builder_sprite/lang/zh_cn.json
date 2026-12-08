@@ -1,0 +1,7 @@
+{
+	"key.category.builder_sprite.main": "Litematica 建筑小精灵",
+	"key.builder_sprite.sync": "同步当前选中的 Litematica 投影",
+	"key.builder_sprite.autosync": "切换自动跟层同步",
+	"key.builder_sprite.pause": "暂停 / 恢复建筑小精灵",
+	"key.builder_sprite.menu": "打开建筑小精灵控制面板"
+}

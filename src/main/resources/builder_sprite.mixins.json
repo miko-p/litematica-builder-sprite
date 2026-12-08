@@ -1,0 +1,16 @@
+{
+	"required": true,
+	"package": "com.buildersprite.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"mixins": [
+		"AllayMixin"
+	],
+	"client": [
+		"client.AllayModelAccessor",
+		"client.AllayRenderStateMixin",
+		"client.AllayRendererMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

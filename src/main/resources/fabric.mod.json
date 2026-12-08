@@ -1,0 +1,32 @@
+{
+	"schemaVersion": 1,
+	"id": "builder_sprite",
+	"version": "${version}",
+	"name": "Litematica Builder Sprite",
+	"description": "Survival-friendly Allay builder sprite mod with Litematica sync and vanilla client compatibility for Minecraft 26.3.",
+	"authors": [
+		"Builder Sprite"
+	],
+	"license": "MIT",
+	"environment": "*",
+	"entrypoints": {
+		"main": [
+			"com.buildersprite.BuilderSpriteMod"
+		],
+		"client": [
+			"com.buildersprite.client.BuilderSpriteClientMod"
+		]
+	},
+	"mixins": [
+		"builder_sprite.mixins.json"
+	],
+	"depends": {
+		"fabricloader": ">=0.19.3",
+		"minecraft": "~26.3",
+		"java": ">=25",
+		"fabric-api": "*"
+	},
+	"suggests": {
+		"litematica": "*"
+	}
+}

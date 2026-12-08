@@ -1,0 +1,7 @@
+{
+	"key.category.builder_sprite.main": "Litematica Builder Sprite",
+	"key.builder_sprite.sync": "Sync Selected Litematica Placement",
+	"key.builder_sprite.autosync": "Toggle Auto-Follow Litematica Layer",
+	"key.builder_sprite.pause": "Pause / Resume Builder Sprite",
+	"key.builder_sprite.menu": "Open Builder Sprite Control Panel"
+}
