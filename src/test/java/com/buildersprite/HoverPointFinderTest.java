@@ -1,10 +1,12 @@
 package com.buildersprite;
 
+import com.buildersprite.server.entity.BuilderSpriteRuntime;
 import com.buildersprite.server.entity.HoverPointFinder;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HoverPointFinderTest {
@@ -34,5 +36,21 @@ class HoverPointFinderTest {
 		double withoutHeadroom = HoverPointFinder.scoreCandidate(target, cand, spritePos, false);
 
 		assertTrue(withHeadroom < withoutHeadroom);
+	}
+
+	@Test
+	void travelProgressTracksOscillationWithoutResettingNoProgressCounter() {
+		BuilderSpriteRuntime runtime = new BuilderSpriteRuntime();
+		Vec3 target = new Vec3(10.0, 65.0, 10.0);
+
+		runtime.recordTravelTick(new Vec3(0.0, 65.0, 10.0), target);
+		runtime.recordTravelTick(new Vec3(0.3, 65.0, 10.3), target);
+		runtime.recordTravelTick(new Vec3(-0.2, 65.0, 9.8), target);
+
+		assertEquals(3, runtime.getTravelTicks());
+		assertTrue(runtime.getNoProgressTicks() >= 1, "Oscillating around same distance must not reset noProgressTicks");
+
+		runtime.recordTravelTick(new Vec3(4.0, 65.0, 10.0), target);
+		assertEquals(0, runtime.getNoProgressTicks(), "Genuine progress toward target must reset noProgressTicks");
 	}
 }

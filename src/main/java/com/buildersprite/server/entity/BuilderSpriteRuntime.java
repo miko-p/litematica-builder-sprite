@@ -5,6 +5,7 @@ import com.buildersprite.server.task.BlockPlacementRules;
 import com.buildersprite.server.task.BuildTask;
 import com.buildersprite.server.task.BuildTaskQueue;
 import net.minecraft.core.BlockPos;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.phys.Vec3;
 
 public final class BuilderSpriteRuntime {
@@ -15,10 +16,18 @@ public final class BuilderSpriteRuntime {
 	private BlockPlacementRules.PlacementEvaluation activeEvaluation;
 	private Vec3 activeHoverPos;
 	private BlockPos activeChestPos;
+	private Item targetFetchItem;
+	private int targetFetchCount = 0;
+	private boolean unloadOnlyTrip = false;
+	private int consecutiveEmptyFetches = 0;
 
 	private int placeCooldown = 0;
 	private int stuckTicks = 0;
 	private Vec3 lastProgressPos;
+	private int travelTicks = 0;
+	private double travelStartDistance = 0.0;
+	private double bestDistSqToTarget = Double.MAX_VALUE;
+	private int noProgressTicks = 0;
 	private int stallPollCooldown = 0;
 	private long lastFeedbackMs = 0L;
 
@@ -95,6 +104,37 @@ public final class BuilderSpriteRuntime {
 	public void resetStuck() {
 		this.stuckTicks = 0;
 		this.lastProgressPos = null;
+		this.travelTicks = 0;
+		this.travelStartDistance = 0.0;
+		this.bestDistSqToTarget = Double.MAX_VALUE;
+		this.noProgressTicks = 0;
+	}
+
+	public void recordTravelTick(Vec3 currentPos, Vec3 target) {
+		double distSq = currentPos.distanceToSqr(target);
+		if (travelTicks == 0) {
+			travelStartDistance = Math.sqrt(distSq);
+			bestDistSqToTarget = distSq;
+		}
+		travelTicks++;
+		if (distSq < bestDistSqToTarget - 0.16) {
+			bestDistSqToTarget = distSq;
+			noProgressTicks = 0;
+		} else {
+			noProgressTicks++;
+		}
+	}
+
+	public int getTravelTicks() {
+		return travelTicks;
+	}
+
+	public double getTravelStartDistance() {
+		return travelStartDistance;
+	}
+
+	public int getNoProgressTicks() {
+		return noProgressTicks;
 	}
 
 	public int incrementStuckIfNotMoving(Vec3 currentPos) {
@@ -158,8 +198,44 @@ public final class BuilderSpriteRuntime {
 		activeEvaluation = null;
 		activeHoverPos = null;
 		activeChestPos = null;
+		targetFetchItem = null;
+		targetFetchCount = 0;
+		unloadOnlyTrip = false;
 		repathCooldown = 0;
 		resetStuck();
+	}
+
+	public boolean isUnloadOnlyTrip() {
+		return unloadOnlyTrip;
+	}
+
+	public void setUnloadOnlyTrip(boolean unloadOnlyTrip) {
+		this.unloadOnlyTrip = unloadOnlyTrip;
+	}
+
+	public Item getTargetFetchItem() {
+		return targetFetchItem;
+	}
+
+	public int getTargetFetchCount() {
+		return targetFetchCount;
+	}
+
+	public void setTargetFetch(Item item, int count) {
+		this.targetFetchItem = item;
+		this.targetFetchCount = count;
+	}
+
+	public int getConsecutiveEmptyFetches() {
+		return consecutiveEmptyFetches;
+	}
+
+	public void incrementConsecutiveEmptyFetches() {
+		this.consecutiveEmptyFetches++;
+	}
+
+	public void resetConsecutiveEmptyFetches() {
+		this.consecutiveEmptyFetches = 0;
 	}
 
 	public int getRepathCooldown() {

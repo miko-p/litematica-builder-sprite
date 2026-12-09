@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -214,6 +215,17 @@ public final class BuilderSpriteController {
 		setData(allay, data.withCacheItems(List.of()));
 	}
 
+	public static void ensureOwnershipRegistered(Allay allay, ServerLevel level) {
+		BuilderSpriteData data = getData(allay);
+		if (data == null) {
+			return;
+		}
+		SpriteOwnershipManager ownership = SpriteOwnershipManager.get(level.getServer());
+		if (ownership.getSpriteUuid(data.ownerUuid()).isEmpty()) {
+			ownership.register(data.ownerUuid(), allay.getUUID());
+		}
+	}
+
 	public static void cleanupOnEntityRemoved(Allay allay, ServerLevel level) {
 		BuilderSpriteData data = getData(allay);
 		RUNTIMES.remove(allay.getUUID());
@@ -358,19 +370,21 @@ public final class BuilderSpriteController {
 		int checked = 0;
 
 		while (checked < VALIDATIONS_PER_TICK) {
-			BuildTask task = runtime.getQueue().peek();
+			BuildTask task = runtime.getQueue().pollNearestInLowestLayer(
+					allay.position(),
+					config.getReachDistance(),
+					t -> {
+						Item req = t.targetState().getBlock().asItem();
+						return req != net.minecraft.world.item.Items.AIR
+								&& cache.countItem(req) >= BlockPlacementRules.computeMultiItemCost(t.targetState());
+					}
+			);
 			if (task == null) {
-				if (runtime.getQueue().promoteDeferred()) {
-					task = runtime.getQueue().peek();
-				}
-				if (task == null) {
-					finishQueueAndNotify(allay, owner, runtime);
-					return;
-				}
+				finishQueueAndNotify(allay, owner, runtime);
+				return;
 			}
 			checked++;
 			if (!level.isLoaded(task.pos())) {
-				runtime.getQueue().poll();
 				runtime.getQueue().defer(task);
 				continue;
 			}
@@ -378,16 +392,13 @@ public final class BuilderSpriteController {
 			BlockPlacementRules.PlacementEvaluation eval = BlockPlacementRules.evaluateInLevel(level, task.pos(), task.targetState());
 			switch (eval.status()) {
 				case ALREADY_DONE, SKIP_UNBUILDABLE, SKIP_SECONDARY_PART -> {
-					runtime.getQueue().poll();
 					continue;
 				}
 				case BLOCKED_CONFLICT -> {
-					runtime.getQueue().poll();
 					runtime.incrementBlockedCount();
 					continue;
 				}
 				case DEFER_UNSUPPORTED -> {
-					runtime.getQueue().poll();
 					if (!runtime.getQueue().defer(task)) {
 						runtime.incrementUnsupportedSkippedCount();
 					}
@@ -397,17 +408,14 @@ public final class BuilderSpriteController {
 					Item item = eval.requiredItem();
 					int count = eval.requiredCount();
 					if (cache.countItem(item) >= count) {
-						Vec3 hover = HoverPointFinder.findHoverPoint(
-								level, allay, task.pos(), eval.secondaryPos(), config.getReachDistance()
-						);
+						Vec3 hover = computeBuildHover(allay, level, task.pos(), eval.secondaryPos(), config.getReachDistance());
 						if (hover == null) {
-							runtime.getQueue().poll();
 							if (!runtime.getQueue().defer(task)) {
 								runtime.incrementBlockedCount();
 							}
 							continue;
 						}
-						runtime.setActiveTask(runtime.getQueue().poll());
+						runtime.setActiveTask(task);
 						runtime.setActiveEvaluation(eval);
 						runtime.setActiveHoverPos(hover);
 						allay.setItemSlot(EquipmentSlot.MAINHAND, cache.peekDisplayStack(item));
@@ -415,41 +423,193 @@ public final class BuilderSpriteController {
 						return;
 					}
 
-					// Need to fetch from bound chests
-					BlockPos bestChest = findNearestChestWithItem(allay, level, data, item, config);
-					if (bestChest != null) {
-						runtime.setActiveChestPos(bestChest);
-						Vec3 chestHover = HoverPointFinder.findHoverPoint(
-								level, allay, bestChest, null, config.getReachDistance()
-						);
-						runtime.setActiveHoverPos(chestHover != null ? chestHover : Vec3.atCenterOf(bestChest).add(0, 1.0, 0));
-						runtime.setState(SpriteState.MOVING_TO_CHEST);
-						return;
+					// Not enough in cache: return task and check if we can supply it or another task in the SAME lowest Y layer
+					runtime.getQueue().putBack(task);
+
+					if (runtime.getConsecutiveEmptyFetches() < 2) {
+						int deficit = count - cache.countItem(item);
+						BlockPos bestChest = findNearestChestWithStock(allay, level, data, item, deficit, config);
+						if (bestChest != null) {
+							BlockPos tripChest = cache.hasSpaceFor(item)
+									? bestChest
+									: findChestForUnload(allay, level, data, cache, runtime, item, bestChest, config);
+							if (tripChest != null) {
+								boolean unloadOnly = !cache.hasSpaceFor(item) && !tripChest.equals(bestChest);
+								runtime.setActiveChestPos(tripChest);
+								runtime.setTargetFetch(item, count);
+								runtime.setUnloadOnlyTrip(unloadOnly);
+								Vec3 chestHover = HoverPointFinder.findHoverPoint(
+										level, allay, tripChest, null, config.getReachDistance()
+								);
+								runtime.setActiveHoverPos(chestHover != null ? chestHover : Vec3.atCenterOf(tripChest).add(0, 1.0, 0));
+								runtime.setState(SpriteState.MOVING_TO_CHEST);
+								return;
+							}
+						}
 					}
 
-					// Skip ahead to another buildable task whose materials exist in cache or chests
-					boolean skipped = runtime.getQueue().skipToFirstAvailable(candidate ->
-							cache.countItem(candidate) > 0 || findNearestChestWithItem(allay, level, data, candidate, config) != null
+					// Try another task in the SAME lowest Y layer that is supplyable with exact required count
+					BuildTask alt = runtime.getQueue().pollSupplyableInLowestLayer(
+							allay.position(),
+							config.getReachDistance(),
+							t -> {
+								Item req = t.targetState().getBlock().asItem();
+								return req != net.minecraft.world.item.Items.AIR
+										&& cache.countItem(req) >= BlockPlacementRules.computeMultiItemCost(t.targetState());
+							},
+							t -> {
+								if (runtime.getConsecutiveEmptyFetches() >= 2) {
+									return false;
+								}
+								Item req = t.targetState().getBlock().asItem();
+								if (req == net.minecraft.world.item.Items.AIR) {
+									return false;
+								}
+								int reqCost = BlockPlacementRules.computeMultiItemCost(t.targetState());
+								int missing = reqCost - cache.countItem(req);
+								if (missing <= 0) {
+									return true;
+								}
+								BlockPos chest = findNearestChestWithStock(allay, level, data, req, missing, config);
+								if (chest == null) {
+									return false;
+								}
+								return cache.hasSpaceFor(req)
+										|| findChestForUnload(allay, level, data, cache, runtime, req, chest, config) != null;
+							}
 					);
-					if (skipped) {
-						continue;
+					if (alt != null) {
+						if (!level.isLoaded(alt.pos())) {
+							runtime.getQueue().defer(alt);
+							continue;
+						}
+						BlockPlacementRules.PlacementEvaluation altEval = BlockPlacementRules.evaluateInLevel(level, alt.pos(), alt.targetState());
+						if (altEval.status() != BlockPlacementRules.PlacementStatus.PLACEABLE) {
+							if (altEval.status() == BlockPlacementRules.PlacementStatus.BLOCKED_CONFLICT) {
+								runtime.incrementBlockedCount();
+							} else if (altEval.status() == BlockPlacementRules.PlacementStatus.DEFER_UNSUPPORTED) {
+								if (!runtime.getQueue().defer(alt)) {
+									runtime.incrementUnsupportedSkippedCount();
+								}
+							}
+							continue;
+						}
+						Item altItem = altEval.requiredItem();
+						int altCount = altEval.requiredCount();
+						if (cache.countItem(altItem) >= altCount) {
+							Vec3 hover = computeBuildHover(allay, level, alt.pos(), altEval.secondaryPos(), config.getReachDistance());
+							if (hover == null) {
+								if (!runtime.getQueue().defer(alt)) {
+									runtime.incrementBlockedCount();
+								}
+								continue;
+							}
+							runtime.setActiveTask(alt);
+							runtime.setActiveEvaluation(altEval);
+							runtime.setActiveHoverPos(hover);
+							allay.setItemSlot(EquipmentSlot.MAINHAND, cache.peekDisplayStack(altItem));
+							runtime.setState(SpriteState.MOVING_TO_BUILD);
+							return;
+						}
+						runtime.getQueue().putBack(alt);
+						int altMissing = altCount - cache.countItem(altItem);
+						BlockPos altChest = findNearestChestWithStock(allay, level, data, altItem, altMissing, config);
+						if (altChest != null) {
+							BlockPos tripChest = cache.hasSpaceFor(altItem)
+									? altChest
+									: findChestForUnload(allay, level, data, cache, runtime, altItem, altChest, config);
+							if (tripChest != null) {
+								boolean unloadOnly = !cache.hasSpaceFor(altItem) && !tripChest.equals(altChest);
+								runtime.setActiveChestPos(tripChest);
+								runtime.setTargetFetch(altItem, altCount);
+								runtime.setUnloadOnlyTrip(unloadOnly);
+								Vec3 chestHover = HoverPointFinder.findHoverPoint(
+										level, allay, tripChest, null, config.getReachDistance()
+								);
+								runtime.setActiveHoverPos(chestHover != null ? chestHover : Vec3.atCenterOf(tripChest).add(0, 1.0, 0));
+								runtime.setState(SpriteState.MOVING_TO_CHEST);
+								return;
+							}
+						}
 					}
 
-					// Nothing buildable right now -> STALLED
+					// Nothing in the lowest Y layer can be supplied right now -> STALLED
 					runtime.setState(SpriteState.STALLED);
 					runtime.setStallPollCooldown(40);
 					if (runtime.canSendFeedback(System.currentTimeMillis(), 4000L)) {
-						int totalNeed = countRemainingNeeded(runtime, item);
-						owner.sendOverlayMessage(
-								Component.literal("[建筑小精灵] 缺少材料：" + item.getName(new ItemStack(item)).getString()
-										+ " x" + Math.max(count, totalNeed) + "，等待补货...")
-										.withStyle(ChatFormatting.GOLD)
-						);
+						if (runtime.getConsecutiveEmptyFetches() >= 2) {
+							owner.sendOverlayMessage(
+									Component.literal("[建筑小精灵] 5 格背包与绑定箱均已满，无法腾出空位取料，请清理箱子或右键取出余料。")
+											.withStyle(ChatFormatting.GOLD)
+							);
+						} else {
+							int totalNeed = countRemainingNeeded(runtime, item);
+							owner.sendOverlayMessage(
+									Component.literal("[建筑小精灵] 缺少材料：" + item.getName(new ItemStack(item)).getString()
+											+ " x" + Math.max(count, totalNeed) + "，等待补货...")
+											.withStyle(ChatFormatting.GOLD)
+							);
+						}
 					}
 					return;
 				}
 			}
 		}
+	}
+
+	private static Vec3 computeBuildHover(Allay allay, ServerLevel level, BlockPos pos, BlockPos secondaryPos, double reachDistance) {
+		Vec3 center = Vec3.atCenterOf(pos);
+		double safeReach = Math.max(1.5, reachDistance - 0.35);
+		if (allay.position().distanceToSqr(center) <= safeReach * safeReach
+				&& !isOverlappingTargetBlock(allay, pos, secondaryPos)) {
+			return allay.position();
+		}
+		return HoverPointFinder.findHoverPoint(level, allay, pos, secondaryPos, reachDistance);
+	}
+
+	private static BlockPos findChestForUnload(
+			Allay allay,
+			ServerLevel level,
+			BuilderSpriteData data,
+			SpriteCacheInventory cache,
+			BuilderSpriteRuntime runtime,
+			Item neededItem,
+			BlockPos preferredChest,
+			SpriteConfig config
+	) {
+		Set<Item> lowestNeeded = runtime.getQueue().collectNeededItems(256, true);
+		Set<Item> anyNeeded = runtime.getQueue().collectNeededItems(1024, false);
+		List<Integer> candidates = cache.getEvictionCandidateIndices(neededItem, lowestNeeded, anyNeeded);
+		if (candidates.isEmpty()) {
+			return null;
+		}
+		if (preferredChest != null && level.isLoaded(preferredChest)) {
+			for (int idx : candidates) {
+				if (BoundContainerService.canFitEntireStack(level, preferredChest, cache.getSlot(idx))) {
+					return preferredChest;
+				}
+			}
+		}
+		BlockPos best = null;
+		double bestDistSq = Double.MAX_VALUE;
+		double maxDistSq = config.getMaxChestBindRadius() * config.getMaxChestBindRadius();
+		for (BlockPos pos : data.boundChests()) {
+			if (!level.isLoaded(pos)) {
+				continue;
+			}
+			double distSq = allay.blockPosition().distSqr(pos);
+			if (distSq > maxDistSq) {
+				continue;
+			}
+			for (int idx : candidates) {
+				if (BoundContainerService.canFitEntireStack(level, pos, cache.getSlot(idx)) && distSq < bestDistSq) {
+					bestDistSq = distSq;
+					best = pos;
+					break;
+				}
+			}
+		}
+		return best;
 	}
 
 	private static void tickMovingToChestAndFetch(
@@ -470,7 +630,11 @@ public final class BuilderSpriteController {
 		Vec3 chestCenter = Vec3.atCenterOf(chestPos);
 		double reach = config.getReachDistance();
 		if (allay.position().distanceToSqr(chestCenter) <= reach * reach) {
-			performBatchFetch(allay, level, data, runtime, config, chestPos);
+			if (runtime.isUnloadOnlyTrip()) {
+				performUnloadOnly(allay, level, data, runtime, chestPos);
+			} else {
+				performBatchFetch(allay, level, data, runtime, config, chestPos);
+			}
 			runtime.clearActiveTarget();
 			runtime.setState(SpriteState.CHECKING_MATERIAL);
 			return;
@@ -478,6 +642,50 @@ public final class BuilderSpriteController {
 
 		Vec3 moveTarget = runtime.getActiveHoverPos() != null ? runtime.getActiveHoverPos() : chestCenter.add(0, 1.0, 0);
 		flyWithUnstuck(allay, level, owner, moveTarget, runtime, config);
+	}
+
+	private static void performUnloadOnly(
+			Allay allay,
+			ServerLevel level,
+			BuilderSpriteData data,
+			BuilderSpriteRuntime runtime,
+			BlockPos chestPos
+	) {
+		SpriteCacheInventory cache = new SpriteCacheInventory(data.cacheItems());
+		Item primaryItem = runtime.getTargetFetchItem();
+		Set<Item> lowestNeeded = runtime.getQueue().collectNeededItems(256, true);
+		Set<Item> anyNeeded = runtime.getQueue().collectNeededItems(1024, false);
+		List<Integer> candidates = cache.getEvictionCandidateIndices(primaryItem, lowestNeeded, anyNeeded);
+
+		boolean modified = false;
+		for (int idx : candidates) {
+			ItemStack slotStack = cache.getSlot(idx);
+			if (slotStack.isEmpty()) {
+				continue;
+			}
+			boolean completelyUnneeded = !anyNeeded.contains(slotStack.getItem());
+			boolean stillNeedSlotFreed = primaryItem == null || !cache.hasSpaceFor(primaryItem);
+			if (!completelyUnneeded && !stillNeedSlotFreed) {
+				continue;
+			}
+			if (!BoundContainerService.canFitEntireStack(level, chestPos, slotStack)) {
+				continue;
+			}
+			ItemStack leftover = BoundContainerService.depositSingleStack(level, chestPos, slotStack);
+			if (leftover.getCount() < slotStack.getCount()) {
+				cache.setSlot(idx, leftover);
+				modified = true;
+			}
+		}
+
+		if (modified) {
+			setData(allay, data.withCacheItems(cache.toPersistentList()));
+			allay.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(chestPos));
+			allay.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
+			level.playSound(null, chestPos, SoundEvents.ITEM_PICKUP, SoundSource.NEUTRAL, 0.6f, 0.9f);
+		} else {
+			runtime.incrementConsecutiveEmptyFetches();
+		}
 	}
 
 	private static void performBatchFetch(
@@ -489,30 +697,84 @@ public final class BuilderSpriteController {
 			BlockPos chestPos
 	) {
 		SpriteCacheInventory cache = new SpriteCacheInventory(data.cacheItems());
-		Map<Item, Integer> needed = new LinkedHashMap<>();
+		Item primaryItem = runtime.getTargetFetchItem();
+		boolean cacheModified = false;
 
+		// Step A: Unload evictable leftover slots that fit completely into chestPos when backpack has no space for primaryItem
+		if (primaryItem != null && !cache.hasSpaceFor(primaryItem)) {
+			Set<Item> lowestNeeded = runtime.getQueue().collectNeededItems(256, true);
+			Set<Item> anyNeeded = runtime.getQueue().collectNeededItems(1024, false);
+			List<Integer> candidates = cache.getEvictionCandidateIndices(primaryItem, lowestNeeded, anyNeeded);
+			for (int idx : candidates) {
+				if (cache.hasSpaceFor(primaryItem)) {
+					break;
+				}
+				ItemStack evictStack = cache.getSlot(idx);
+				if (evictStack.isEmpty() || !BoundContainerService.canFitEntireStack(level, chestPos, evictStack)) {
+					continue;
+				}
+				ItemStack leftover = BoundContainerService.depositSingleStack(level, chestPos, evictStack);
+				if (leftover.getCount() < evictStack.getCount()) {
+					cache.setSlot(idx, leftover);
+					cacheModified = true;
+				}
+			}
+		}
+
+		// Step B: GUARANTEED primaryItem-first extraction so secondary items can never steal the freed slot
 		int scanLimit = Math.max(256, config.getLookaheadCount());
-		List<BuildTask> lookahead = runtime.getQueue().peekLookahead(scanLimit);
+		List<BuildTask> lookahead = runtime.getQueue().peekLookahead(scanLimit, allay.position());
+		Map<Item, Integer> needed = new LinkedHashMap<>();
 		for (BuildTask task : lookahead) {
+			if (level.isLoaded(task.pos())) {
+				BlockPlacementRules.PlacementEvaluation eval = BlockPlacementRules.evaluateInLevel(level, task.pos(), task.targetState());
+				if (eval.status() != BlockPlacementRules.PlacementStatus.PLACEABLE) {
+					continue;
+				}
+			}
 			Item item = task.targetState().getBlock().asItem();
 			if (item != net.minecraft.world.item.Items.AIR) {
 				int cost = BlockPlacementRules.computeMultiItemCost(task.targetState());
 				int current = needed.getOrDefault(item, 0);
-				int maxForQueue = Math.min(SpriteCacheInventory.CAPACITY * 64, current + cost);
-				needed.put(item, maxForQueue);
+				needed.put(item, Math.min(SpriteCacheInventory.CAPACITY * 64, current + cost));
 			}
 		}
-		// Subtract what is already cached so we fill up to 4 full stacks without exceeding queue demand
+
+		int primaryExtracted = 0;
+		if (primaryItem != null) {
+			int primaryDemand = Math.max(runtime.getTargetFetchCount(), needed.getOrDefault(primaryItem, 0));
+			int primaryWant = Math.max(0, Math.min(SpriteCacheInventory.CAPACITY * 64, primaryDemand) - cache.countItem(primaryItem));
+			if (primaryWant > 0) {
+				primaryExtracted = BoundContainerService.extractSingleItem(level, chestPos, primaryItem, primaryWant, cache);
+			}
+			needed.remove(primaryItem);
+		}
+
+		// Step C: Fill any remaining free slots in the 5-slot backpack with upcoming lookahead items
 		needed.replaceAll((item, count) -> Math.max(0, count - cache.countItem(item)));
 		needed.values().removeIf(v -> v <= 0);
+		int secondaryExtracted = BoundContainerService.extractBatch(level, chestPos, needed, cache);
 
-		int extracted = BoundContainerService.extractBatch(level, chestPos, needed, cache);
-		if (extracted > 0) {
+		int totalExtracted = primaryExtracted + secondaryExtracted;
+		if (totalExtracted > 0 || cacheModified) {
 			setData(allay, data.withCacheItems(cache.toPersistentList()));
+		}
+
+		boolean achievedGoal = primaryItem == null
+				? totalExtracted > 0
+				: (primaryExtracted > 0 || cache.countItem(primaryItem) >= runtime.getTargetFetchCount());
+
+		if (totalExtracted > 0) {
 			allay.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, Vec3.atCenterOf(chestPos));
 			allay.swing(InteractionHand.MAIN_HAND, SwingAnimation.DEFAULT, true);
 			level.playSound(null, chestPos, SoundEvents.ITEM_PICKUP, SoundSource.NEUTRAL, 0.7f, 1.15f);
 			level.sendParticles(ParticleTypes.HAPPY_VILLAGER, chestPos.getX() + 0.5, chestPos.getY() + 1.0, chestPos.getZ() + 0.5, 6, 0.25, 0.25, 0.25, 0.02);
+		}
+
+		if (achievedGoal) {
+			runtime.resetConsecutiveEmptyFetches();
+		} else {
+			runtime.incrementConsecutiveEmptyFetches();
 		}
 	}
 
@@ -620,6 +882,7 @@ public final class BuilderSpriteController {
 		);
 
 		runtime.incrementCompletedCount();
+		runtime.resetConsecutiveEmptyFetches();
 		runtime.setPlaceCooldown(config.getPlaceCooldownTicks());
 		runtime.clearActiveTarget();
 		runtime.setState(SpriteState.CHECKING_MATERIAL);
@@ -643,6 +906,7 @@ public final class BuilderSpriteController {
 		if (runtime.getQueue().isEmpty()) {
 			runtime.setState(SpriteState.IDLE);
 		} else {
+			runtime.resetConsecutiveEmptyFetches();
 			runtime.setState(SpriteState.CHECKING_MATERIAL);
 		}
 	}
@@ -663,12 +927,14 @@ public final class BuilderSpriteController {
 			BuilderSpriteRuntime runtime,
 			SpriteConfig config
 	) {
+		runtime.recordTravelTick(allay.position(), target);
 		allay.getLookControl().setLookAt(target.x, target.y, target.z);
 		double distSq = allay.position().distanceToSqr(target);
 
 		if (distSq > 2.25) {
+			double navY = distSq > 4.0 ? target.y + 0.25 : target.y;
 			if (runtime.getRepathCooldown() <= 0 || allay.getNavigation().isDone()) {
-				allay.getNavigation().moveTo(target.x, target.y, target.z, 1.35);
+				allay.getNavigation().moveTo(target.x, navY, target.z, 1.35);
 				runtime.setRepathCooldown(10);
 			}
 		} else {
@@ -676,30 +942,31 @@ public final class BuilderSpriteController {
 			allay.getMoveControl().setWantedPosition(target.x, target.y, target.z, 1.15);
 		}
 
-		// Local collision avoidance: if scraping a wall or ceiling, nudge upward and repath
-		if (allay.horizontalCollision || allay.verticalCollision) {
+		// Bottom-slab & low-obstacle lift: detect non-empty collision shapes (slabs/stairs/fences) at feet or 0.6 blocks ahead
+		boolean skimmingLowObstacle = hasLowCollisionObstacle(level, allay, target);
+		if (allay.horizontalCollision || allay.verticalCollision || skimmingLowObstacle) {
 			Vec3 toTarget = target.subtract(allay.position());
 			Vec3 horiz = new Vec3(toTarget.x, 0.0, toTarget.z);
 			Vec3 dodge = horiz.lengthSqr() > 0.01
-					? new Vec3(-horiz.z, 0.0, horiz.x).normalize().scale(0.18).add(0, 0.28, 0)
-					: new Vec3(0, 0.30, 0);
+					? new Vec3(-horiz.z, 0.0, horiz.x).normalize().scale(0.14).add(0, 0.34, 0)
+					: new Vec3(0, 0.34, 0);
 			allay.setDeltaMovement(allay.getDeltaMovement().scale(0.5).add(dodge));
 			runtime.setRepathCooldown(0);
 		}
 
-		int stuck = runtime.incrementStuckIfNotMoving(allay.position());
-		if (stuck >= config.getStuckTeleportTicks()) {
-			// Layered unstuck Tier 2: short-range blink teleport to validated air hover target (within 64 blocks of owner)
-			if (target.distanceToSqr(owner.position()) <= config.getMaxOwnerDistance() * config.getMaxOwnerDistance()
-					&& level.noCollision(allay, allay.getDimensions(allay.getPose()).makeBoundingBox(target))) {
+		// Dynamic travel timeout (4s base + 1s/10m, capped at 8s) OR 3s without progress toward target
+		int timeoutTicks = config.computeTravelTimeoutTicks(runtime.getTravelStartDistance());
+		if (runtime.getTravelTicks() >= timeoutTicks || runtime.getNoProgressTicks() >= config.getStuckTeleportTicks()) {
+			Vec3 safeDest = findValidatedTeleportDest(level, allay, owner, target, config);
+			if (safeDest != null) {
 				allay.getNavigation().stop();
 				level.sendParticles(ParticleTypes.PORTAL, allay.getX(), allay.getY() + 0.3, allay.getZ(), 10, 0.2, 0.2, 0.2, 0.05);
-				allay.snapTo(target.x, target.y, target.z, allay.getYRot(), allay.getXRot());
-				level.sendParticles(ParticleTypes.END_ROD, target.x, target.y + 0.3, target.z, 8, 0.2, 0.2, 0.2, 0.02);
+				allay.snapTo(safeDest.x, safeDest.y, safeDest.z, allay.getYRot(), allay.getXRot());
+				level.sendParticles(ParticleTypes.END_ROD, safeDest.x, safeDest.y + 0.3, safeDest.z, 8, 0.2, 0.2, 0.2, 0.02);
 			}
 			runtime.resetStuck();
-		} else if (stuck >= config.getStuckDetourTicks() && stuck % 10 == 0) {
-			// Layered unstuck Tier 1: gentle upward/lateral 3D detour impulse + force repath
+		} else if (runtime.getNoProgressTicks() >= config.getStuckDetourTicks() && runtime.getNoProgressTicks() % 10 == 0) {
+			// Tier 1: upward + lateral 3D detour impulse + force repath
 			Vec3 dir = target.subtract(allay.position()).normalize();
 			Vec3 lateral = new Vec3(-dir.z, 0.65, dir.x).normalize().scale(0.38);
 			allay.setDeltaMovement(lateral);
@@ -707,11 +974,44 @@ public final class BuilderSpriteController {
 		}
 	}
 
-	private static BlockPos findNearestChestWithItem(
+	private static boolean hasLowCollisionObstacle(ServerLevel level, Allay allay, Vec3 target) {
+		BlockPos feetPos = allay.blockPosition();
+		if (level.isLoaded(feetPos) && !level.getBlockState(feetPos).getCollisionShape(level, feetPos).isEmpty()) {
+			return true;
+		}
+		Vec3 horiz = new Vec3(target.x - allay.getX(), 0.0, target.z - allay.getZ());
+		if (horiz.lengthSqr() > 0.04) {
+			Vec3 ahead = allay.position().add(horiz.normalize().scale(0.6));
+			BlockPos aheadPos = BlockPos.containing(ahead.x, allay.getY() + 0.1, ahead.z);
+			return level.isLoaded(aheadPos) && !level.getBlockState(aheadPos).getCollisionShape(level, aheadPos).isEmpty();
+		}
+		return false;
+	}
+
+	private static Vec3 findValidatedTeleportDest(
+			ServerLevel level,
+			Allay allay,
+			ServerPlayer owner,
+			Vec3 target,
+			SpriteConfig config
+	) {
+		double maxDistSq = config.getMaxOwnerDistance() * config.getMaxOwnerDistance();
+		Vec3[] candidates = new Vec3[]{target, target.add(0, 0.5, 0), target.add(0, 1.0, 0)};
+		for (Vec3 cand : candidates) {
+			if (cand.distanceToSqr(owner.position()) <= maxDistSq
+					&& level.noCollision(allay, allay.getDimensions(allay.getPose()).makeBoundingBox(cand))) {
+				return cand;
+			}
+		}
+		return null;
+	}
+
+	private static BlockPos findNearestChestWithStock(
 			Allay allay,
 			ServerLevel level,
 			BuilderSpriteData data,
 			Item item,
+			int minNeeded,
 			SpriteConfig config
 	) {
 		BlockPos best = null;
@@ -725,10 +1025,15 @@ public final class BuilderSpriteController {
 			if (distSq > maxDistSq) {
 				continue;
 			}
-			if (BoundContainerService.countAvailable(level, pos, item) > 0 && distSq < bestDistSq) {
+			int avail = BoundContainerService.countAvailable(level, pos, item);
+			if (avail >= Math.max(1, minNeeded) && distSq < bestDistSq) {
 				bestDistSq = distSq;
 				best = pos;
 			}
+		}
+		// Fallback: if no single chest has the full amount, accept any chest with >= 1
+		if (best == null && minNeeded > 1) {
+			return findNearestChestWithStock(allay, level, data, item, 1, config);
 		}
 		return best;
 	}

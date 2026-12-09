@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -51,5 +52,35 @@ class SpriteCacheInventoryTest {
 		ItemStack sixthOverflow = cache.insertStack(new ItemStack(Items.DIRT, 16));
 		assertEquals(16, sixthOverflow.getCount());
 		assertEquals(0, cache.countItem(Items.DIRT));
+	}
+
+	@Test
+	void evictionPrefersUnneededLeftoversAndNeverEvictsNeededItem() {
+		SpriteCacheInventory cache = new SpriteCacheInventory();
+		cache.insertStack(new ItemStack(Items.BRICKS, 12));      // slot 0: needed in higher layer only
+		cache.insertStack(new ItemStack(Items.COBBLESTONE, 30)); // slot 1: needed in current layer
+		cache.insertStack(new ItemStack(Items.OAK_PLANKS, 8));   // slot 2: completely unneeded leftover
+
+		int evict1 = cache.findEvictionSlotIndex(
+				Items.GLASS,
+				Set.of(Items.COBBLESTONE, Items.GLASS),
+				Set.of(Items.COBBLESTONE, Items.GLASS, Items.BRICKS)
+		);
+		assertEquals(2, evict1, "Should evict completely unneeded leftover (OAK_PLANKS) first");
+
+		cache.extractSlot(2);
+		int evict2 = cache.findEvictionSlotIndex(
+				Items.GLASS,
+				Set.of(Items.COBBLESTONE, Items.GLASS),
+				Set.of(Items.COBBLESTONE, Items.GLASS, Items.BRICKS)
+		);
+		assertEquals(0, evict2, "Should evict higher-layer-only item (BRICKS) before current-layer item");
+
+		List<Integer> ordered = cache.getEvictionCandidateIndices(
+				Items.GLASS,
+				Set.of(Items.COBBLESTONE, Items.GLASS),
+				Set.of(Items.COBBLESTONE, Items.GLASS, Items.BRICKS)
+		);
+		assertEquals(List.of(0, 1), ordered);
 	}
 }

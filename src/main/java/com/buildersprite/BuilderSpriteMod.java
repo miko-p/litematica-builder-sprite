@@ -10,6 +10,7 @@ import com.buildersprite.server.network.ServerNetworkHandler;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerEntityEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.animal.allay.Allay;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -31,9 +32,19 @@ public final class BuilderSpriteMod implements ModInitializer {
 		ServerNetworkHandler.register();
 		SpriteInteractionHandler.register();
 		SpriteCommands.register();
+		ServerEntityEvents.ENTITY_LOAD.register((entity, world) -> {
+			if (entity instanceof Allay allay && BuilderSpriteController.isBuilderSprite(allay)) {
+				BuilderSpriteController.ensureOwnershipRegistered(allay, world);
+			}
+		});
 		ServerEntityEvents.ENTITY_UNLOAD.register((entity, world) -> {
-			if (entity instanceof Allay allay && allay.getRemovalReason() != null && BuilderSpriteController.isBuilderSprite(allay)) {
-				BuilderSpriteController.cleanupOnEntityRemoved(allay, world);
+			if (entity instanceof Allay allay && BuilderSpriteController.isBuilderSprite(allay)) {
+				Entity.RemovalReason reason = allay.getRemovalReason();
+				if (reason != null && reason.shouldDestroy()) {
+					BuilderSpriteController.cleanupOnEntityRemoved(allay, world);
+				} else {
+					BuilderSpriteController.removeRuntime(allay.getUUID());
+				}
 			}
 		});
 		LOGGER.info("Builder Sprite mod initialized (reach={}, survivalSummon={}).",

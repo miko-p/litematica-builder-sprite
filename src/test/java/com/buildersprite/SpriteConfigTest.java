@@ -23,5 +23,9 @@ class SpriteConfigTest {
 
 		cfg.setReachDistance(99.0);
 		assertEquals(6.0, cfg.getReachDistance(), 0.001);
+
+		assertEquals(80, cfg.computeTravelTimeoutTicks(0.0));
+		assertEquals(120, cfg.computeTravelTimeoutTicks(20.0));
+		assertEquals(160, cfg.computeTravelTimeoutTicks(60.0));
 	}
 }

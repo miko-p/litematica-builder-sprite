@@ -2,7 +2,7 @@
 
 > 一款纯生存向的 Minecraft 26.3 建筑辅助模组：用紫水晶碎片契约一只**戴着黄色工程帽的原版悦灵**，自动从绑定的箱子（含双箱、木桶、潜影盒及**箱内嵌套潜影盒**）批量取料，在 **4.5 格手长限制**内协助你完成 **Litematica** 蓝图施工！
 
-- **最新下载（Release）**：[v1.0.0 下载页面](https://github.com/miko-p/litematica-builder-sprite/releases/tag/v1.0.0)
+- **最新下载（Release）**：[v1.0.1 下载页面](https://github.com/miko-p/litematica-builder-sprite/releases/tag/v1.0.1)
 - **完整更新记录**：[开发日志 CHANGELOG.md](CHANGELOG.md)
 
 ---
@@ -101,6 +101,9 @@
 | `maxBoundChests` | `32` | 单只小精灵最多可绑定的容器数量（`1 ~ 128`） |
 | `placeCooldownTicks` | `4` | 每次放置方块的间隔 tick（`1 ~ 20`） |
 | `lookaheadCount` | `256` | 去箱子补货时向后预读的队列方块数（`16 ~ 512`） |
+| `stuckTeleportTicks` | `60` | 持续无接近进展触发闪烁传送的 tick（60 ticks = 3 秒） |
+| `travelTimeoutBaseTicks` | `80` | 飞行到达基础超时（80 ticks = 4 秒） |
+| `travelTimeoutMaxTicks` | `160` | 飞行到达最大超时上限（160 ticks = 8 秒） |
 | `clientSyncRadius` | `96` | 客户端单次扫描同步投影的水平/垂直半径（`16 ~ 256`） |
 | `clientAutoSyncDebounceTicks` | `30` | 自动跟层防抖延迟（30 ticks = 1.5 秒） |
 
@@ -126,7 +129,7 @@
 .\gradlew.bat build
 ```
 
-构建产物位于 `build/libs/litematica_builder_sprite-1.0.0.jar`。
+构建产物位于 `build/libs/litematica_builder_sprite-1.0.1.jar`。
 
 ## 免责声明与致谢 / Disclaimer & Credits
 

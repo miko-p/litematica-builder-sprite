@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public final class SpriteCacheInventory {
 	public static final int CAPACITY = 5;
@@ -174,6 +175,57 @@ public final class SpriteCacheInventory {
 			}
 		}
 		return summary;
+	}
+
+	public ItemStack extractSlot(int index) {
+		if (index < 0 || index >= CAPACITY) {
+			return ItemStack.EMPTY;
+		}
+		ItemStack existing = slots.get(index);
+		slots.set(index, ItemStack.EMPTY);
+		return existing;
+	}
+
+	/**
+	 * Returns slot indices ordered by eviction priority when making space for {@code neededItem}:
+	 * 1. Items no longer needed anywhere in the queue.
+	 * 2. Items not needed in the current lowest Y layer.
+	 * 3. Remaining slots != {@code neededItem}, sorted ascending by stack count.
+	 */
+	public List<Integer> getEvictionCandidateIndices(Item neededItem, Set<Item> lowestLayerNeeded, Set<Item> anyQueueNeeded) {
+		List<Integer> tier1 = new ArrayList<>();
+		List<Integer> tier2 = new ArrayList<>();
+		List<Integer> tier3 = new ArrayList<>();
+
+		for (int i = 0; i < CAPACITY; i++) {
+			ItemStack stack = slots.get(i);
+			if (stack.isEmpty()) {
+				continue;
+			}
+			Item item = stack.getItem();
+			if (item == neededItem) {
+				continue;
+			}
+			if (!anyQueueNeeded.contains(item)) {
+				tier1.add(i);
+			} else if (!lowestLayerNeeded.contains(item)) {
+				tier2.add(i);
+			} else {
+				tier3.add(i);
+			}
+		}
+		tier3.sort((a, b) -> Integer.compare(slots.get(a).getCount(), slots.get(b).getCount()));
+
+		List<Integer> ordered = new ArrayList<>(tier1.size() + tier2.size() + tier3.size());
+		ordered.addAll(tier1);
+		ordered.addAll(tier2);
+		ordered.addAll(tier3);
+		return ordered;
+	}
+
+	public int findEvictionSlotIndex(Item neededItem, Set<Item> lowestLayerNeeded, Set<Item> anyQueueNeeded) {
+		List<Integer> candidates = getEvictionCandidateIndices(neededItem, lowestLayerNeeded, anyQueueNeeded);
+		return candidates.isEmpty() ? -1 : candidates.get(0);
 	}
 
 	public static boolean isPlainMaterialStack(ItemStack stack) {

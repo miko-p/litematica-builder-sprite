@@ -78,6 +78,7 @@ public final class ServerNetworkHandler {
 			}
 
 			BuilderSpriteRuntime runtime = BuilderSpriteController.getOrCreateRuntime(sprite);
+			runtime.resetConsecutiveEmptyFetches();
 			if (decoded.replaceExisting()) {
 				runtime.clearActiveTarget();
 				runtime.resetSessionCounters();
@@ -85,6 +86,8 @@ public final class ServerNetworkHandler {
 			runtime.getQueue().loadTasks(tasks, sprite.blockPosition(), decoded.replaceExisting());
 			if (!tasks.isEmpty()) {
 				runtime.setState(SpriteState.CHECKING_MATERIAL);
+			} else if (decoded.replaceExisting()) {
+				runtime.setState(SpriteState.IDLE);
 			}
 			player.sendOverlayMessage(
 					Component.literal("[建筑小精灵] 已同步 " + tasks.size() + " 个待建方块。")

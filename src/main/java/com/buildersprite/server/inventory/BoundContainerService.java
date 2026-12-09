@@ -191,6 +191,86 @@ public final class BoundContainerService {
 		return totalExtracted;
 	}
 
+	public static int extractSingleItem(
+			ServerLevel level,
+			BlockPos pos,
+			Item targetItem,
+			int maxAmount,
+			SpriteCacheInventory cache
+	) {
+		if (targetItem == null || maxAmount <= 0) {
+			return 0;
+		}
+		Map<Item, Integer> single = new java.util.HashMap<>();
+		single.put(targetItem, maxAmount);
+		return extractBatch(level, pos, single, cache);
+	}
+
+	public static boolean canFitEntireStack(ServerLevel level, BlockPos pos, ItemStack stack) {
+		if (stack == null || stack.isEmpty()) {
+			return false;
+		}
+		Container container = resolveContainer(level, pos);
+		if (container == null) {
+			return false;
+		}
+		int needed = stack.getCount();
+		int capacity = 0;
+		for (int i = 0; i < container.getContainerSize(); i++) {
+			ItemStack slot = container.getItem(i);
+			if (slot.isEmpty() && container.canPlaceItem(i, stack)) {
+				capacity += Math.min(container.getMaxStackSize(), stack.getMaxStackSize());
+			} else if (!slot.isEmpty() && ItemStack.isSameItemSameComponents(slot, stack)) {
+				int max = Math.min(container.getMaxStackSize(), slot.getMaxStackSize());
+				if (slot.getCount() < max) {
+					capacity += (max - slot.getCount());
+				}
+			}
+			if (capacity >= needed) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static ItemStack depositSingleStack(ServerLevel level, BlockPos pos, ItemStack stack) {
+		if (stack == null || stack.isEmpty()) {
+			return ItemStack.EMPTY;
+		}
+		Container container = resolveContainer(level, pos);
+		if (container == null) {
+			return stack;
+		}
+		ItemStack remaining = insertIntoContainer(container, stack);
+		if (remaining.getCount() != stack.getCount()) {
+			container.setChanged();
+		}
+		return remaining;
+	}
+
+	public static boolean hasFreeSpaceFor(ServerLevel level, BlockPos pos, ItemStack stack) {
+		if (stack == null || stack.isEmpty()) {
+			return false;
+		}
+		Container container = resolveContainer(level, pos);
+		if (container == null) {
+			return false;
+		}
+		for (int i = 0; i < container.getContainerSize(); i++) {
+			ItemStack slot = container.getItem(i);
+			if (slot.isEmpty() && container.canPlaceItem(i, stack)) {
+				return true;
+			}
+			if (!slot.isEmpty() && ItemStack.isSameItemSameComponents(slot, stack)) {
+				int max = Math.min(container.getMaxStackSize(), slot.getMaxStackSize());
+				if (slot.getCount() < max) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
 	public static List<ItemStack> returnItemsToBoundChests(
 			ServerLevel level,
 			List<BlockPos> boundChests,

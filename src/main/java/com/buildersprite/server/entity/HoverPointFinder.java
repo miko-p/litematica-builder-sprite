@@ -34,7 +34,7 @@ public final class HoverPointFinder {
 		}
 
 		double headroomBonus = hasHeadroom ? -3.0 : 0.0;
-		Vec3 candCenter = new Vec3(candPos.getX() + 0.5, candPos.getY() + 0.2, candPos.getZ() + 0.5);
+		Vec3 candCenter = new Vec3(candPos.getX() + 0.5, candPos.getY() + 0.35, candPos.getZ() + 0.5);
 		double distCost = candCenter.distanceToSqr(currentPos) * 0.35;
 		return heightScore + headroomBonus + distCost;
 	}
@@ -70,7 +70,10 @@ public final class HoverPointFinder {
 					if (!level.isLoaded(candPos)) {
 						continue;
 					}
-					Vec3 candCenter = new Vec3(candPos.getX() + 0.5, candPos.getY() + 0.2, candPos.getZ() + 0.5);
+					if (!level.getBlockState(candPos).getCollisionShape(level, candPos).isEmpty()) {
+						continue;
+					}
+					Vec3 candCenter = new Vec3(candPos.getX() + 0.5, candPos.getY() + 0.35, candPos.getZ() + 0.5);
 					if (candCenter.distanceToSqr(center) > safeReachSq) {
 						continue;
 					}

@@ -178,6 +178,24 @@ public final class LitematicaSyncController {
 						minZ = Math.max(minZ, lMin);
 						maxZ = Math.min(maxZ, lMax);
 					}
+				} else if (mode == LayerMode.ALL_BELOW) {
+					int below = layerRange.getLayerBelow();
+					if (axis == Direction.Axis.X) {
+						maxX = Math.min(maxX, below);
+					} else if (axis == Direction.Axis.Y) {
+						maxY = Math.min(maxY, below);
+					} else {
+						maxZ = Math.min(maxZ, below);
+					}
+				} else if (mode == LayerMode.ALL_ABOVE) {
+					int above = layerRange.getLayerAbove();
+					if (axis == Direction.Axis.X) {
+						minX = Math.max(minX, above);
+					} else if (axis == Direction.Axis.Y) {
+						minY = Math.max(minY, above);
+					} else {
+						minZ = Math.max(minZ, above);
+					}
 				}
 			}
 
@@ -219,8 +237,10 @@ public final class LitematicaSyncController {
 			ClientPlayNetworking.send(chunk);
 		}
 		if (!silentWhenEmpty || !entries.isEmpty()) {
+			String prefix = silentWhenEmpty ? "自动跟层同步" : "已推送投影";
 			String msg = String.format(
-					"[建筑小精灵] 已推送投影「%s」：%d 个待建方块（%d 分包）%s",
+					"[建筑小精灵] %s「%s」：%d 个待建方块（%d 分包）%s",
+					prefix,
 					placement.getName(),
 					entries.size(),
 					chunks.size(),
@@ -239,11 +259,26 @@ public final class LitematicaSyncController {
 		LayerRange range = DataManager.getRenderLayerRange();
 		String rangePart = range == null
 				? "none"
-				: range.getLayerMode() + ":" + range.getAxis() + ":" + range.getLayerSingle()
-				+ ":" + range.getLayerRangeMin() + ":" + range.getLayerRangeMax();
+				: range.getLayerMode()
+				+ ":" + range.getAxis()
+				+ ":" + range.getLayerSingle()
+				+ ":" + range.getLayerBelow()
+				+ ":" + range.getLayerAbove()
+				+ ":" + range.getLayerRangeMin()
+				+ ":" + range.getLayerRangeMax();
+		Map<String, Box> boxes = placement.getSubRegionBoxes(SubRegionPlacement.RequiredEnabled.RENDERING_ENABLED);
+		StringBuilder boxPart = new StringBuilder();
+		for (Map.Entry<String, Box> entry : boxes.entrySet()) {
+			Box b = entry.getValue();
+			boxPart.append(entry.getKey()).append('=')
+					.append(b.getPos1() != null ? b.getPos1().toShortString() : "null")
+					.append("->")
+					.append(b.getPos2() != null ? b.getPos2().toShortString() : "null")
+					.append(';');
+		}
 		return System.identityHashCode(placement)
 				+ "|" + placement.getOrigin().toShortString()
-				+ "|" + placement.getSubRegionBoxes(SubRegionPlacement.RequiredEnabled.RENDERING_ENABLED).size()
+				+ "|" + boxPart
 				+ "|" + rangePart;
 	}
 }
